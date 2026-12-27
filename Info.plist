@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIconFile</key><string>Recorder.icns</string>
+<key>CFBundleName</key><string>Annotated Recorder</string>
+<key>CFBundleExecutable</key><string>Recorder</string>
+<key>CFBundleIdentifier</key><string>local.chase.AnnotatedRecorder</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>LSMinimumSystemVersion</key><string>15.0</string>
+<key>NSMicrophoneUsageDescription</key><string>Record narration from your chosen microphone or check its level.</string>
+<key>NSAudioCaptureUsageDescription</key><string>Mix system audio into your local gameplay recording.</string>
+</dict></plist>
