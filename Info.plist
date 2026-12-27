@@ -6,8 +6,8 @@
 <key>CFBundleExecutable</key><string>Recorder</string>
 <key>CFBundleIdentifier</key><string>local.chase.AnnotatedRecorder</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>1.1</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSMicrophoneUsageDescription</key><string>Record narration from your chosen microphone or check its level.</string>
 <key>NSAudioCaptureUsageDescription</key><string>Mix system audio into your local gameplay recording.</string>

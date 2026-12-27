@@ -17,22 +17,41 @@ final class Recorder: NSObject, ObservableObject, NSApplicationDelegate, NSWindo
   @Published var micPeak: Float = 0
   @Published var gamePeak: Float = 0
   @Published var drawing = false
+  @Published var bindings = Bindings(.standard) {
+    didSet { bindings.save(.standard) }
+  }
+  @Published var clearBusy = false
+  private var penTimer: Timer?
   @Published var colorIndex = 0
   @Published var thickness = 5.0
   @Published var message = "Select an area to get started."
   @Published var conflicts = ""
   @Published var started = Date()
   let colors: [NSColor] = [.systemYellow, .systemRed, .systemCyan, .white]
-  let folder: URL = {
-    let parent = Bundle.main.bundleURL.deletingLastPathComponent()
-    if FileManager.default.fileExists(
-      atPath: parent.appendingPathComponent("Sources/Media.swift").path)
-    {
-      return parent.appendingPathComponent("Recordings", isDirectory: true)
+  @Published var folder = SaveLocation.read(.standard) {
+    didSet { SaveLocation.save(folder, in: .standard) }
+  }
+
+  func chooseFolder() {
+    guard phase == .idle else { return }
+    phase = .picking
+    let picker = NSOpenPanel()
+    picker.title = "Save recordings to"
+    picker.prompt = "Choose Folder"
+    picker.canChooseFiles = false
+    picker.canChooseDirectories = true
+    picker.allowsMultipleSelection = false
+    picker.canCreateDirectories = true
+    picker.directoryURL = folder
+    picker.beginSheetModal(for: panel) { [weak self] result in
+      guard let self else { return }
+      if result == .OK, let target = picker.url {
+        self.folder = target
+        self.message = "Saving to " + target.path
+      }
+      self.phase = .idle
     }
-    return FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0]
-      .appendingPathComponent("Annotated Recorder", isDirectory: true)
-  }()
+  }
   var panel: NSPanel!
   var pickers = [Glass]()
   var overlay: Glass?
@@ -65,14 +84,14 @@ final class Recorder: NSObject, ObservableObject, NSApplicationDelegate, NSWindo
       guard let self else { return }
       switch id {
       case 0: self.recordButton()
-      case 1: self.toggle()
       case 2: self.ink.undo()
-      default: self.ink.clear()
+      case 3 where self.phase == .recording: self.ink.clear()
+      default: break
       }
     }
     if !unavailable.isEmpty {
       conflicts =
-        "Shortcuts busy: " + unavailable.map { ["R", "D", "Z", "C"][$0] }.joined(separator: ", ")
+        "Shortcuts busy: " + unavailable.map { $0 == 0 ? "R" : "Z" }.joined(separator: ", ")
     }
     let menu = NSMenu()
     let item = menu.addItem(withTitle: "Recorder", action: nil, keyEquivalent: "")
@@ -210,7 +229,11 @@ final class Recorder: NSObject, ObservableObject, NSApplicationDelegate, NSWindo
     Task { @MainActor in
       do {
         if !test {
-          try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+          guard FileManager.default.isWritableFile(atPath: folder.path),
+            (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+          else {
+            throw Problem("Cannot write to \(folder.path). Choose another folder or check access.")
+          }
         }
         try await engine.start(
           device: mic ? device : nil, region: test ? nil : region, system: system,
@@ -220,7 +243,8 @@ final class Recorder: NSObject, ObservableObject, NSApplicationDelegate, NSWindo
         message =
           test
           ? "Speak to check the meter. No file is being saved."
-          : "Recording  •  ⌃⌥D switches between game and pen."
+          : "Hold \(bindings.pen.name) to draw. Release to play."
+        if !test { startPen() }
         if failure != nil { stop() }
       } catch {
         _ = try? await engine.stop(discard: true)
@@ -230,9 +254,23 @@ final class Recorder: NSObject, ObservableObject, NSApplicationDelegate, NSWindo
     }
   }
 
-  func toggle() {
-    guard phase == .recording else { return }
-    drawing.toggle()
+  private func startPen() {
+    clearBusy = !shortcuts.enableClear(bindings)
+    // Read aggregate modifier state even when the game is frontmost. Polling
+    // also recovers from missed key-up events when switching apps.
+    let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] _ in
+      self?.updatePen()
+    }
+    penTimer = timer
+    RunLoop.main.add(timer, forMode: .common)
+    updatePen()
+  }
+
+  private func updatePen() {
+    let held = phase == .recording && bindings.pen.held(NSEvent.modifierFlags)
+    guard drawing != held else { return }
+    drawing = held
+    if !held { ink.endStroke() }
     overlay?.ignoresMouseEvents = !drawing
     ink.needsDisplay = true
     if let overlay { overlay.invalidateCursorRects(for: ink) }
@@ -241,6 +279,11 @@ final class Recorder: NSObject, ObservableObject, NSApplicationDelegate, NSWindo
   func stop() {
     guard phase == .testing || phase == .recording, let capture else { return }
     phase = .saving
+    penTimer?.invalidate()
+    penTimer = nil
+    updatePen()
+    shortcuts.disableClear()
+    clearBusy = false
     message = "Finishing…"
     overlay?.ignoresMouseEvents = true
     Task { @MainActor in
@@ -331,14 +374,15 @@ struct Controls: View {
       Gain(value: $app.gameGain, peak: app.gamePeak).disabled(!app.system || app.phase == .testing)
       Divider()
       HStack {
-        Button(action: app.toggle) {
-          Label(
-            app.drawing ? "Pen on  ⌃⌥D" : "Game  ⌃⌥D",
-            systemImage: app.drawing ? "pencil.tip" : "gamecontroller")
-        }.buttonStyle(.borderedProminent).tint(app.drawing ? .orange : .blue)
+        Label(
+          app.drawing ? "Pen on" : "Hold \(app.bindings.pen.rawValue)",
+          systemImage: app.drawing ? "pencil.tip" : "gamecontroller"
+        )
+        .foregroundStyle(app.drawing ? Color.orange : Color.primary)
+        .help("Hold \(app.bindings.pen.name) to draw. Release for game controls.")
         Spacer()
         Button("Undo ⌃⌥Z") { app.ink.undo() }
-        Button("Clear ⌃⌥C") { app.ink.clear() }
+        Button("Clear \(app.bindings.label)") { app.ink.clear() }
       }.disabled(!live)
       HStack {
         ForEach(app.colors.indices, id: \.self) { i in
@@ -356,22 +400,63 @@ struct Controls: View {
         Text("\(Int(app.thickness)) pt").frame(width: 36)
       }
       Divider()
+      HStack {
+        Menu("Shortcuts") {
+          Menu("Hold to draw   \(app.bindings.pen.rawValue)") {
+            Picker("Hold to draw", selection: $app.bindings.pen) {
+              ForEach(Chord.allCases, id: \.self) { Text($0.name).tag($0) }
+            }.pickerStyle(.inline)
+          }
+          Menu("Clear modifiers   \(app.bindings.clear.rawValue)") {
+            ForEach(Chord.allCases, id: \.self) { chord in
+              Button {
+                var changed = app.bindings
+                changed.clear = chord
+                if changed.reserved(changed.letter) { changed.letter = "X" }
+                app.bindings = changed
+              } label: {
+                if chord == app.bindings.clear {
+                  Label(chord.name, systemImage: "checkmark")
+                } else {
+                  Text(chord.name)
+                }
+              }
+            }
+          }
+          Menu("Clear key   \(app.bindings.letter)") {
+            Picker("Clear key", selection: $app.bindings.letter) {
+              ForEach(Bindings.letters.filter { !app.bindings.reserved($0) }, id: \.self) {
+                Text($0).tag($0)
+              }
+            }.pickerStyle(.inline)
+          }
+          Divider()
+          Button("Restore defaults") { app.bindings = Bindings() }
+        }.fixedSize().disabled(!idle)
+        Spacer()
+        Text(
+          app.clearBusy
+            ? "Clear shortcut busy"
+            : "Draw \(app.bindings.pen.rawValue)   Clear \(app.bindings.label)"
+        )
+        .foregroundStyle(app.clearBusy ? Color.orange : Color.secondary)
+      }
       ScrollView {
         Text(app.message).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
         if !app.conflicts.isEmpty { Text(app.conflicts).foregroundStyle(.orange) }
       }.font(.callout).frame(maxHeight: .infinity)
       HStack {
+        Text("Save to").foregroundStyle(.secondary)
         Button {
-          do {
-            try FileManager.default.createDirectory(
-              at: app.folder, withIntermediateDirectories: true)
-            NSWorkspace.shared.open(app.folder)
-          } catch { app.message = error.localizedDescription }
+          if !NSWorkspace.shared.open(app.folder) {
+            app.message = "Folder unavailable. Choose another folder."
+          }
         } label: {
-          Label("Recordings", systemImage: "folder")
-        }
+          Label(app.folder.lastPathComponent, systemImage: "folder").lineLimit(1).truncationMode(
+            .middle)
+        }.help("Open " + app.folder.path)
         Spacer()
-        Text("MOV  •  30 fps max").foregroundStyle(.secondary)
+        Button("Change…") { app.chooseFolder() }.disabled(!idle).fixedSize()
       }
     }.padding(18).frame(width: 364, height: 540)
   }

@@ -14,21 +14,23 @@ The release is ad-hoc signed and has no Apple notarization. macOS may block a do
 2. Choose **System default** or a named audio input. For a webcam, choose its microphone or USB audio entry. Click refresh after connecting it. Click **Check mic**, speak and watch the meter, then click **End check**. This check saves nothing.
 3. Enable **System audio** for game sound. It can include other apps and notifications. Headphones help prevent echo. Use the sliders to adjust the recorded mix between 0% and 200% without changing device volume. Leave headroom for both sources together. Red indicates clipping risk. The system meter runs during recording.
 4. Click **Start recording**. Wait for the timer before narrating. The capture starts in **Game** mode, so mouse input reaches the game.
-5. Switch to **Pen** and drag to mark up the game. Choose a color and stroke width. Switch back to **Game** to play with the marks still visible. Undo and Clear affect future frames only.
-6. Stop and wait for **Saved**. Click **Recordings** to open the folder. The installed app uses `~/Movies/Annotated Recorder/`. Running the build beside its source uses the project's `Recordings/` folder. Review the clip before sharing it.
+5. Hold **Control + Shift** and drag to mark up the game. Release either key to play with the marks still visible. Choose a color and stroke width in the panel. Undo and Clear affect future frames only.
+6. Stop and wait for **Saved**. Clips go directly into **Downloads** by default. Click **Change…** next to **Save to** while idle to pick a different folder. The app remembers it across launches. Click the folder name to open it in Finder. Changing folders leaves previous recordings in place. Review the clip before sharing it.
 
 | Global shortcut | Action |
 | --- | --- |
 | Control + Option + R | Start or stop, or select an area if none is set |
-| Control + Option + D | Switch between game input and drawing |
+| Hold Control + Shift | Draw while held, release to play |
 | Control + Option + Z | Undo the last stroke |
-| Control + Option + C | Clear the drawing |
+| Control + Shift + X | Clear the drawing |
 
-These shortcuts are registered while the app is running. Use the panel if another app occupies a shortcut. Minimize the panel if it covers the game.
+Open **Shortcuts** while idle to select the two modifiers for drawing, the two modifiers for Clear, and the Clear letter (US keyboard positions). Changes persist between launches. **Restore defaults** resets both. Record and Undo keep their fixed shortcuts. Clear is registered only during recording.
+
+The game can still receive the modifier keys themselves. Pick another pair if the game uses them for actions like sprint or shift lock. Use the panel if another app occupies a shortcut. Minimize the panel if it covers the game.
 
 ## Permissions
 
-Grant **Screen & System Audio Recording** when prompted for screen capture and **Microphone** if recording narration. If needed, check **System Settings → Privacy & Security** for Annotated Recorder, then quit and reopen the app. Moving or rebuilding an ad-hoc signed app can prompt again. No camera video, Accessibility, or Input Monitoring permission is required.
+Allow folder access if macOS asks when saving a recording. Grant **Screen & System Audio Recording** when prompted for screen capture and **Microphone** if recording narration. If needed, check **System Settings → Privacy & Security** for Annotated Recorder, then quit and reopen the app. Moving or rebuilding an ad-hoc signed app can prompt again. No camera video, Accessibility, or Input Monitoring permission is required.
 
 ## What gets saved
 

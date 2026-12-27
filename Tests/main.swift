@@ -8,6 +8,32 @@ func check(_ ok: Bool, _ label: String) {
   print("PASS", label)
 }
 
+let defaults = Bindings()
+check(
+  defaults.pen.held([.shift, .control]) && defaults.pen.held([.shift, .control, .capsLock])
+    && !defaults.pen.held([.control]) && !defaults.pen.held([.shift]) && !defaults.pen.held([]),
+  "hold both modifiers and release either to play")
+check(defaults.label == "⌃⇧X", "clear default")
+let prefs = UserDefaults(suiteName: "local.recorder.test." + UUID().uuidString)!
+check(
+  SaveLocation.read(prefs)
+    == FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0],
+  "Downloads default")
+let picked = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+SaveLocation.save(picked, in: prefs)
+check(SaveLocation.read(prefs).path == picked.path, "remember chosen folder")
+prefs.removeObject(forKey: "recordingFolder")
+var custom = Bindings()
+custom.pen = .optionShift
+custom.clear = .controlOption
+custom.letter = "B"
+custom.save(prefs)
+let restored = Bindings(prefs)
+check(
+  restored.pen.held([.shift, .option]) && !restored.pen.held([.shift, .control])
+    && restored.label == "⌃⌥B" && restored.reserved("R") && restored.reserved("Z"),
+  "independent shortcut preferences")
+for key in ["penHold", "clearHold", "clearKey"] { prefs.removeObject(forKey: key) }
 let r = Region(
   display: 1, rect: CGRect(x: -900, y: 200, width: 501, height: 301),
   screen: CGRect(x: -1000, y: 100, width: 1000, height: 600), scale: 2)
@@ -40,6 +66,12 @@ func renderInk() -> UInt8 {
   return bytes.load(fromByteOffset: row * 90 + 4 * 160, as: UInt8.self)
 }
 check(renderInk() > 200, "freehand stroke")
+ink.clear()
+check(renderInk() < 10, "clear pen")
+ink.begin(CGPoint(x: 35, y: 90))
+ink.endStroke()
+ink.extend(CGPoint(x: 285, y: 90))
+check(renderInk() < 10, "release cancels active stroke")
 ink.undo()
 check(renderInk() < 10, "undo")
 ink.begin(CGPoint(x: 35, y: 90))

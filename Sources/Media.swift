@@ -198,3 +198,13 @@ final class Movie {
     writer.finishWriting { done(self.writer.status == .completed ? nil : self.failure) }
   }
 }
+
+enum SaveLocation {
+  static let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+  static func read(_ defaults: UserDefaults) -> URL {
+    defaults.url(forKey: "recordingFolder") ?? downloads
+  }
+  static func save(_ folder: URL, in defaults: UserDefaults) {
+    defaults.set(folder, forKey: "recordingFolder")
+  }
+}

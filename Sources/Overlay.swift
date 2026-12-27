@@ -115,7 +115,12 @@ final class Ink: NSView {
     strokes.last?.0.line(to: point)
     needsDisplay = true
   }
-  override func mouseUp(with event: NSEvent) { active = false }
+  func endStroke() { active = false }
+  override func mouseUp(with event: NSEvent) { endStroke() }
+  // AppKit can deliver Control-click as a secondary click.
+  override func rightMouseDown(with event: NSEvent) { mouseDown(with: event) }
+  override func rightMouseDragged(with event: NSEvent) { mouseDragged(with: event) }
+  override func rightMouseUp(with event: NSEvent) { endStroke() }
   func undo() {
     active = false
     _ = strokes.popLast()
@@ -142,10 +147,85 @@ final class Ink: NSView {
   }
 }
 
+enum Chord: String, CaseIterable {
+  case controlShift = "⌃⇧"
+  case optionShift = "⌥⇧"
+  case controlOption = "⌃⌥"
+  case commandShift = "⇧⌘"
+  case controlCommand = "⌃⌘"
+  case optionCommand = "⌥⌘"
+
+  var flags: NSEvent.ModifierFlags {
+    switch self {
+    case .controlShift: return [.control, .shift]
+    case .optionShift: return [.option, .shift]
+    case .controlOption: return [.control, .option]
+    case .commandShift: return [.command, .shift]
+    case .controlCommand: return [.control, .command]
+    case .optionCommand: return [.option, .command]
+    }
+  }
+  func held(_ current: NSEvent.ModifierFlags) -> Bool { current.isSuperset(of: flags) }
+  var carbon: UInt32 {
+    var mask = 0
+    if flags.contains(.control) { mask |= controlKey }
+    if flags.contains(.shift) { mask |= shiftKey }
+    if flags.contains(.option) { mask |= optionKey }
+    if flags.contains(.command) { mask |= cmdKey }
+    return UInt32(mask)
+  }
+  var name: String {
+    rawValue.map { ["⌃": "Control", "⇧": "Shift", "⌥": "Option", "⌘": "Command"][$0]! }.joined(
+      separator: " + ")
+  }
+}
+
+struct Bindings {
+  var pen: Chord = .controlShift
+  var clear: Chord = .controlShift
+  var letter = "X"
+  var label: String { clear.rawValue + letter }
+  static let letters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ").map(String.init)
+  static let codes = [
+    kVK_ANSI_A, kVK_ANSI_B, kVK_ANSI_C, kVK_ANSI_D, kVK_ANSI_E, kVK_ANSI_F,
+    kVK_ANSI_G, kVK_ANSI_H, kVK_ANSI_I, kVK_ANSI_J, kVK_ANSI_K, kVK_ANSI_L, kVK_ANSI_M, kVK_ANSI_N,
+    kVK_ANSI_O, kVK_ANSI_P, kVK_ANSI_Q, kVK_ANSI_R, kVK_ANSI_S, kVK_ANSI_T, kVK_ANSI_U, kVK_ANSI_V,
+    kVK_ANSI_W, kVK_ANSI_X, kVK_ANSI_Y, kVK_ANSI_Z,
+  ]
+  var code: Int { Self.codes[Self.letters.firstIndex(of: letter)!] }
+  func reserved(_ key: String) -> Bool { clear == .controlOption && ["R", "Z"].contains(key) }
+
+  init(_ defaults: UserDefaults? = nil) {
+    guard let defaults else { return }
+    pen = Chord(rawValue: defaults.string(forKey: "penHold") ?? "") ?? .controlShift
+    clear = Chord(rawValue: defaults.string(forKey: "clearHold") ?? "") ?? .controlShift
+    if let key = defaults.string(forKey: "clearKey"), Self.letters.contains(key), !reserved(key) {
+      letter = key
+    }
+  }
+  func save(_ defaults: UserDefaults) {
+    defaults.set(pen.rawValue, forKey: "penHold")
+    defaults.set(clear.rawValue, forKey: "clearHold")
+    defaults.set(letter, forKey: "clearKey")
+  }
+}
+
 // Register only specific key combinations. No keyboard event monitoring.
 final class Shortcuts {
   static var perform: ((UInt32) -> Void)?
   private var keys: [EventHotKeyRef] = []
+  private var clearKey: EventHotKeyRef?
+  func enableClear(_ bindings: Bindings) -> Bool {
+    disableClear()
+    return RegisterEventHotKey(
+      UInt32(bindings.code), bindings.clear.carbon,
+      EventHotKeyID(signature: 0x4152_4344, id: 3), GetApplicationEventTarget(), 0, &clearKey)
+      == noErr
+  }
+  func disableClear() {
+    if let clearKey { UnregisterEventHotKey(clearKey) }
+    clearKey = nil
+  }
   func install(_ action: @escaping (UInt32) -> Void) -> [Int] {
     Self.perform = action
     var spec = EventTypeSpec(
@@ -163,7 +243,7 @@ final class Shortcuts {
         return noErr
       }, 1, &spec, nil, nil)
     var conflicts = [Int]()
-    for (i, key) in [kVK_ANSI_R, kVK_ANSI_D, kVK_ANSI_Z, kVK_ANSI_C].enumerated() {
+    for (i, key) in [(0, kVK_ANSI_R), (2, kVK_ANSI_Z)] {
       var ref: EventHotKeyRef?
       if RegisterEventHotKey(
         UInt32(key), UInt32(controlKey | optionKey),

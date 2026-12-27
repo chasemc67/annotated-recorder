@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 app="Annotated Recorder.app"
-mkdir -p .build/modules "$app/Contents/MacOS" Recordings
+mkdir -p .build/modules "$app/Contents/MacOS"
 flags=(-swift-version 5 -target "$(uname -m)-apple-macosx15.0" -module-cache-path "$PWD/.build/modules" -O)
 swiftc "${flags[@]}" Sources/*.swift -o ".build/Recorder"
 mkdir -p .build/Recorder.iconset "$app/Contents/Resources"
