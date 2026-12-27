@@ -27,6 +27,25 @@ extension NSScreen {
 
 final class PickerView: NSView {
   var selected: (Region?) -> Void = { _ in }
+  // Let AppKit lay out text outside draw(_:) instead of measuring strings during redraw.
+  private let hint = NSTextField(
+    labelWithString: "Drag to select  •  64 × 64 minimum  •  Esc to cancel")
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    guard window != nil, hint.superview == nil else { return }
+    hint.textColor = .white
+    hint.backgroundColor = .black.withAlphaComponent(0.8)
+    hint.drawsBackground = true
+    hint.alignment = .center
+    hint.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(hint)
+    NSLayoutConstraint.activate([
+      hint.centerXAnchor.constraint(equalTo: centerXAnchor),
+      hint.topAnchor.constraint(equalTo: topAnchor, constant: 64),
+      hint.widthAnchor.constraint(equalToConstant: 360),
+    ])
+  }
+  override func hitTest(_ point: NSPoint) -> NSView? { self }
   private var anchor: CGPoint?
   private var box = CGRect.zero
   override var acceptsFirstResponder: Bool { true }
@@ -44,6 +63,7 @@ final class PickerView: NSView {
     let b = event.locationInWindow
     box = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized.integral
       .intersection(bounds)
+    hint.stringValue = "\(Int(box.width)) × \(Int(box.height)) pt"
     needsDisplay = true
   }
   override func mouseUp(with event: NSEvent) {
@@ -51,6 +71,7 @@ final class PickerView: NSView {
     guard box.width >= 64, box.height >= 64, let window, let screen = window.screen else {
       anchor = nil
       box = .zero
+      hint.stringValue = "Drag at least 64 × 64 points  •  Esc to cancel"
       needsDisplay = true
       return
     }
@@ -67,22 +88,7 @@ final class PickerView: NSView {
       NSColor.systemMint.setStroke()
       NSBezierPath(rect: box).stroke()
     }
-    let label =
-      anchor == nil
-      ? "Drag to select  •  64 × 64 minimum  •  Esc to cancel"
-      : "\(Int(box.width)) × \(Int(box.height)) pt"
-    let attrs: [NSAttributedString.Key: Any] = [
-      .foregroundColor: NSColor.white,
-      .font: NSFont.monospacedSystemFont(ofSize: 14, weight: .medium),
-    ]
-    let size = label.size(withAttributes: attrs)
-    let point = CGPoint(x: bounds.midX - size.width / 2, y: bounds.maxY - 95)
-    NSColor.black.withAlphaComponent(0.85).setFill()
-    NSBezierPath(
-      roundedRect: CGRect(origin: point, size: size).insetBy(dx: -16, dy: -10), xRadius: 12,
-      yRadius: 12
-    ).fill()
-    label.draw(at: point, withAttributes: attrs)
+
   }
 }
 
@@ -121,6 +127,10 @@ final class Ink: NSView {
   override func rightMouseDown(with event: NSEvent) { mouseDown(with: event) }
   override func rightMouseDragged(with event: NSEvent) { mouseDragged(with: event) }
   override func rightMouseUp(with event: NSEvent) { endStroke() }
+  func releasePen(holding: Bool) {
+    endStroke()
+    if !holding { clear() }
+  }
   func undo() {
     active = false
     _ = strokes.popLast()
@@ -147,7 +157,7 @@ final class Ink: NSView {
   }
 }
 
-enum Chord: String, CaseIterable {
+enum Chord: String, CaseIterable, Codable {
   case controlShift = "⌃⇧"
   case optionShift = "⌥⇧"
   case controlOption = "⌃⌥"
@@ -180,11 +190,13 @@ enum Chord: String, CaseIterable {
   }
 }
 
-struct Bindings {
-  var pen: Chord = .controlShift
-  var clear: Chord = .controlShift
-  var letter = "X"
-  var label: String { clear.rawValue + letter }
+struct PenShortcut: Codable, Equatable {
+  var modifiers: Chord = .controlShift
+  var letter: String
+  var label: String { modifiers.rawValue + letter }
+  var valid: Bool {
+    Self.letters.contains(letter) && !(modifiers == .controlOption && letter == "R")
+  }
   static let letters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ").map(String.init)
   static let codes = [
     kVK_ANSI_A, kVK_ANSI_B, kVK_ANSI_C, kVK_ANSI_D, kVK_ANSI_E, kVK_ANSI_F,
@@ -193,68 +205,85 @@ struct Bindings {
     kVK_ANSI_W, kVK_ANSI_X, kVK_ANSI_Y, kVK_ANSI_Z,
   ]
   var code: Int { Self.codes[Self.letters.firstIndex(of: letter)!] }
-  func reserved(_ key: String) -> Bool { clear == .controlOption && ["R", "Z"].contains(key) }
+}
+
+struct Bindings {
+  var pen: Chord = .controlShift
+  var undo = PenShortcut(letter: "X")
+  var hold = PenShortcut(letter: "C")
 
   init(_ defaults: UserDefaults? = nil) {
     guard let defaults else { return }
     pen = Chord(rawValue: defaults.string(forKey: "penHold") ?? "") ?? .controlShift
-    clear = Chord(rawValue: defaults.string(forKey: "clearHold") ?? "") ?? .controlShift
-    if let key = defaults.string(forKey: "clearKey"), Self.letters.contains(key), !reserved(key) {
-      letter = key
+    if let data = defaults.data(forKey: "penActions"),
+      let pair = try? JSONDecoder().decode([PenShortcut].self, from: data),
+      pair.count == 2, pair[0].valid, pair[1].valid, pair[0] != pair[1]
+    {
+      undo = pair[0]
+      hold = pair[1]
     }
   }
   func save(_ defaults: UserDefaults) {
     defaults.set(pen.rawValue, forKey: "penHold")
-    defaults.set(clear.rawValue, forKey: "clearHold")
-    defaults.set(letter, forKey: "clearKey")
+    defaults.set(try? JSONEncoder().encode([undo, hold]), forKey: "penActions")
   }
 }
 
-// Register only specific key combinations. No keyboard event monitoring.
+// Register only the specific shortcuts needed during capture.
 final class Shortcuts {
   static var perform: ((UInt32) -> Void)?
-  private var keys: [EventHotKeyRef] = []
-  private var clearKey: EventHotKeyRef?
-  func enableClear(_ bindings: Bindings) -> Bool {
-    disableClear()
-    return RegisterEventHotKey(
-      UInt32(bindings.code), bindings.clear.carbon,
-      EventHotKeyID(signature: 0x4152_4344, id: 3), GetApplicationEventTarget(), 0, &clearKey)
-      == noErr
+  private static var pressed = Set<UInt32>()
+  private var record: EventHotKeyRef?
+  private var actions: [EventHotKeyRef] = []
+
+  func enableActions(_ bindings: Bindings) -> String {
+    disableActions()
+    var busy = [String]()
+    for (id, name, key) in [(2, "Undo", bindings.undo), (3, "Hold", bindings.hold)] {
+      var ref: EventHotKeyRef?
+      if RegisterEventHotKey(
+        UInt32(key.code), key.modifiers.carbon,
+        EventHotKeyID(signature: 0x4152_4344, id: UInt32(id)), GetApplicationEventTarget(), 0, &ref)
+        == noErr, let ref
+      {
+        actions.append(ref)
+      } else {
+        busy.append(name)
+      }
+    }
+    return busy.joined(separator: ", ")
   }
-  func disableClear() {
-    if let clearKey { UnregisterEventHotKey(clearKey) }
-    clearKey = nil
+  func disableActions() {
+    for key in actions { UnregisterEventHotKey(key) }
+    actions.removeAll()
+    Self.pressed.subtract([2, 3])
   }
-  func install(_ action: @escaping (UInt32) -> Void) -> [Int] {
+
+  func install(_ action: @escaping (UInt32) -> Void) -> Bool {
     Self.perform = action
-    var spec = EventTypeSpec(
-      eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-    InstallEventHandler(
+    var specs = [kEventHotKeyPressed, kEventHotKeyReleased].map {
+      EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32($0))
+    }
+    let status = InstallEventHandler(
       GetApplicationEventTarget(),
       { _, event, _ in
         var id = EventHotKeyID()
         guard
           GetEventParameter(
             event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
-            nil, MemoryLayout<EventHotKeyID>.size, nil, &id) == noErr
+            nil, MemoryLayout<EventHotKeyID>.size, nil, &id) == noErr, id.signature == 0x4152_4344
         else { return OSStatus(eventNotHandledErr) }
-        Shortcuts.perform?(id.id)
+        if GetEventKind(event) == UInt32(kEventHotKeyReleased) {
+          Shortcuts.pressed.remove(id.id)
+        } else if Shortcuts.pressed.insert(id.id).inserted {
+          Shortcuts.perform?(id.id)
+        }
         return noErr
-      }, 1, &spec, nil, nil)
-    var conflicts = [Int]()
-    for (i, key) in [(0, kVK_ANSI_R), (2, kVK_ANSI_Z)] {
-      var ref: EventHotKeyRef?
-      if RegisterEventHotKey(
-        UInt32(key), UInt32(controlKey | optionKey),
-        EventHotKeyID(signature: 0x4152_4344, id: UInt32(i)),
-        GetApplicationEventTarget(), 0, &ref) == noErr, let ref
-      {
-        keys.append(ref)
-      } else {
-        conflicts.append(i)
-      }
-    }
-    return conflicts
+      }, 2, &specs, nil, nil)
+    return status == noErr
+      && RegisterEventHotKey(
+        UInt32(kVK_ANSI_R), Chord.controlOption.carbon,
+        EventHotKeyID(signature: 0x4152_4344, id: 0), GetApplicationEventTarget(), 0, &record)
+        == noErr
   }
 }

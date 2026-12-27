@@ -28,7 +28,7 @@ struct Region {
 let rate = 48000
 let pcm = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 1)!
 
-// Both capture outputs deliver 48 kHz float PCM. Downmix system stereo for narration.
+// Read microphone samples as mono 48 kHz float PCM.
 func samples(_ buffer: CMSampleBuffer) -> [Float]? {
   guard let desc = buffer.formatDescription else { return nil }
   let fmt = AVAudioFormat(cmAudioFormatDescription: desc)
@@ -85,7 +85,6 @@ final class Movie {
   var ring = [Float](repeating: 0, count: rate * 3)
   var cursor = 0
   var micFrames = 0
-  var systemFrames = 0
 
   init(url: URL, width: Int, height: Int, sound: Bool) throws {
     writer = try AVAssetWriter(outputURL: url, fileType: .mov)
@@ -133,14 +132,14 @@ final class Movie {
     heldFrame = pixel
   }
 
-  func mix(_ data: [Float], time: Double, mic: Bool) {
+  func appendMic(_ data: [Float], time: Double) {
     guard let origin, audio != nil, time.isFinite, abs(time - origin) < 1e8 else { return }
     let start = Int(((time - origin) * Double(rate)).rounded())
     for (i, value) in data.enumerated() {
       let frame = start + i
       if frame >= cursor && frame < cursor + ring.count {
-        ring[frame % ring.count] += value
-        if mic { micFrames += 1 } else { systemFrames += 1 }
+        ring[frame % ring.count] = value
+        micFrames += 1
       }
     }
   }

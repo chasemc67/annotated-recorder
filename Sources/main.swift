@@ -11,16 +11,14 @@ final class Recorder: NSObject, ObservableObject, NSApplicationDelegate, NSWindo
     didSet { UserDefaults.standard.set(deviceID, forKey: "device") }
   }
   @Published var mic = true
-  @Published var system = true
-  @Published var micGain = 1.0 { didSet { updateGains() } }
-  @Published var gameGain = 0.45 { didSet { updateGains() } }
+  @Published var micGain = 1.0 { didSet { updateGain() } }
   @Published var micPeak: Float = 0
-  @Published var gamePeak: Float = 0
   @Published var drawing = false
   @Published var bindings = Bindings(.standard) {
     didSet { bindings.save(.standard) }
   }
-  @Published var clearBusy = false
+  @Published var holding = false
+  @Published var busyActions = ""
   private var penTimer: Timer?
   @Published var colorIndex = 0
   @Published var thickness = 5.0
@@ -65,7 +63,7 @@ final class Recorder: NSObject, ObservableObject, NSApplicationDelegate, NSWindo
   func applicationDidFinishLaunching(_ notification: Notification) {
     refresh()
     panel = NSPanel(
-      contentRect: CGRect(x: 0, y: 0, width: 364, height: 540),
+      contentRect: CGRect(x: 0, y: 0, width: 364, height: 480),
       styleMask: [.titled, .closable, .miniaturizable, .nonactivatingPanel], backing: .buffered,
       defer: false)
     panel.title = "Annotated Recorder"
@@ -80,19 +78,16 @@ final class Recorder: NSObject, ObservableObject, NSApplicationDelegate, NSWindo
     panel.setFrameAutosaveName("RecorderControls")
     panel.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
-    let unavailable = shortcuts.install { [weak self] id in
+    let registered = shortcuts.install { [weak self] id in
       guard let self else { return }
       switch id {
       case 0: self.recordButton()
-      case 2: self.ink.undo()
-      case 3 where self.phase == .recording: self.ink.clear()
+      case 2 where self.phase == .recording: self.ink.undo()
+      case 3 where self.phase == .recording: self.toggleHold()
       default: break
       }
     }
-    if !unavailable.isEmpty {
-      conflicts =
-        "Shortcuts busy: " + unavailable.map { $0 == 0 ? "R" : "Z" }.joined(separator: ", ")
-    }
+    if !registered { conflicts = "Record shortcut unavailable." }
     let menu = NSMenu()
     let item = menu.addItem(withTitle: "Recorder", action: nil, keyEquivalent: "")
     item.submenu = NSMenu()
@@ -131,7 +126,7 @@ final class Recorder: NSObject, ObservableObject, NSApplicationDelegate, NSWindo
       ).devices
     if !devices.contains(where: { $0.uniqueID == deviceID }) { deviceID = "" }
   }
-  func updateGains() { capture?.gains(micGain, gameGain) }
+  func updateGain() { capture?.setGain(micGain) }
   func pick() {
     guard phase == .idle else { return }
     phase = .picking
@@ -212,12 +207,11 @@ final class Recorder: NSObject, ObservableObject, NSApplicationDelegate, NSWindo
     destination = test ? nil : url
     let engine = Capture()
     capture = engine
-    updateGains()
+    updateGain()
     failure = nil
-    engine.levels = { [weak self, weak engine] m, g in
+    engine.level = { [weak self, weak engine] m in
       guard let self, let engine, self.capture === engine else { return }
       self.micPeak = m
-      self.gamePeak = g
     }
     engine.issue = { [weak self, weak engine] issue in
       guard let self, let engine, self.capture === engine else { return }
@@ -236,7 +230,7 @@ final class Recorder: NSObject, ObservableObject, NSApplicationDelegate, NSWindo
           }
         }
         try await engine.start(
-          device: mic ? device : nil, region: test ? nil : region, system: system,
+          device: mic ? device : nil, region: test ? nil : region,
           panel: panel.windowNumber, url: url)
         phase = test ? .testing : .recording
         started = Date()
@@ -255,7 +249,8 @@ final class Recorder: NSObject, ObservableObject, NSApplicationDelegate, NSWindo
   }
 
   private func startPen() {
-    clearBusy = !shortcuts.enableClear(bindings)
+    holding = false
+    busyActions = shortcuts.enableActions(bindings)
     // Read aggregate modifier state even when the game is frontmost. Polling
     // also recovers from missed key-up events when switching apps.
     let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] _ in
@@ -266,11 +261,18 @@ final class Recorder: NSObject, ObservableObject, NSApplicationDelegate, NSWindo
     updatePen()
   }
 
+  func toggleHold() {
+    guard phase == .recording else { return }
+    updatePen()
+    holding.toggle()
+    if !holding && !drawing { ink.clear() }
+  }
+
   private func updatePen() {
     let held = phase == .recording && bindings.pen.held(NSEvent.modifierFlags)
     guard drawing != held else { return }
     drawing = held
-    if !held { ink.endStroke() }
+    if !held { ink.releasePen(holding: holding || phase == .saving) }
     overlay?.ignoresMouseEvents = !drawing
     ink.needsDisplay = true
     if let overlay { overlay.invalidateCursorRects(for: ink) }
@@ -282,8 +284,9 @@ final class Recorder: NSObject, ObservableObject, NSApplicationDelegate, NSWindo
     penTimer?.invalidate()
     penTimer = nil
     updatePen()
-    shortcuts.disableClear()
-    clearBusy = false
+    shortcuts.disableActions()
+    busyActions = ""
+    holding = false
     message = "Finishing…"
     overlay?.ignoresMouseEvents = true
     Task { @MainActor in
@@ -305,7 +308,6 @@ final class Recorder: NSObject, ObservableObject, NSApplicationDelegate, NSWindo
     drawing = false
     capture = nil
     micPeak = 0
-    gamePeak = 0
     phase = .idle
   }
 }
@@ -325,6 +327,30 @@ struct Gain: View {
             .frame(width: geo.size.width * fraction)
         }
       }.frame(height: 7)
+    }
+  }
+}
+
+struct ActionMenu: View {
+  let name: String
+  @Binding var key: PenShortcut
+  let other: PenShortcut
+
+  var body: some View {
+    Menu("\(name)   \(key.label)") {
+      Picker("Modifiers", selection: $key.modifiers) {
+        ForEach(Chord.allCases, id: \.self) { chord in
+          let proposed = PenShortcut(modifiers: chord, letter: key.letter)
+          Text(chord.name).tag(chord).disabled(!proposed.valid || proposed == other)
+        }
+      }.pickerStyle(.inline)
+      Divider()
+      Picker("Letter", selection: $key.letter) {
+        ForEach(PenShortcut.letters, id: \.self) { letter in
+          let proposed = PenShortcut(modifiers: key.modifiers, letter: letter)
+          Text(letter).tag(letter).disabled(!proposed.valid || proposed == other)
+        }
+      }
     }
   }
 }
@@ -370,19 +396,25 @@ struct Controls: View {
           "Refresh microphones")
       }.disabled(!idle || !app.mic)
       Gain(value: $app.micGain, peak: app.micPeak).disabled(!app.mic)
-      Toggle("System audio", isOn: $app.system).disabled(!idle)
-      Gain(value: $app.gameGain, peak: app.gamePeak).disabled(!app.system || app.phase == .testing)
       Divider()
       HStack {
         Label(
-          app.drawing ? "Pen on" : "Hold \(app.bindings.pen.rawValue)",
+          app.drawing ? "Pen on" : "Draw \(app.bindings.pen.rawValue)",
           systemImage: app.drawing ? "pencil.tip" : "gamecontroller"
         )
         .foregroundStyle(app.drawing ? Color.orange : Color.primary)
         .help("Hold \(app.bindings.pen.name) to draw. Release for game controls.")
         Spacer()
-        Button("Undo ⌃⌥Z") { app.ink.undo() }
-        Button("Clear \(app.bindings.label)") { app.ink.clear() }
+        Button("Undo \(app.bindings.undo.label)") { app.ink.undo() }
+        Toggle(
+          "Hold \(app.bindings.hold.label)",
+          isOn: Binding(
+            get: { app.holding },
+            set: { value in
+              if value != app.holding { app.toggleHold() }
+            })
+        ).toggleStyle(.button).tint(.orange)
+          .help("Keep marks visible after releasing the drawing keys.")
       }.disabled(!live)
       HStack {
         ForEach(app.colors.indices, id: \.self) { i in
@@ -407,39 +439,18 @@ struct Controls: View {
               ForEach(Chord.allCases, id: \.self) { Text($0.name).tag($0) }
             }.pickerStyle(.inline)
           }
-          Menu("Clear modifiers   \(app.bindings.clear.rawValue)") {
-            ForEach(Chord.allCases, id: \.self) { chord in
-              Button {
-                var changed = app.bindings
-                changed.clear = chord
-                if changed.reserved(changed.letter) { changed.letter = "X" }
-                app.bindings = changed
-              } label: {
-                if chord == app.bindings.clear {
-                  Label(chord.name, systemImage: "checkmark")
-                } else {
-                  Text(chord.name)
-                }
-              }
-            }
-          }
-          Menu("Clear key   \(app.bindings.letter)") {
-            Picker("Clear key", selection: $app.bindings.letter) {
-              ForEach(Bindings.letters.filter { !app.bindings.reserved($0) }, id: \.self) {
-                Text($0).tag($0)
-              }
-            }.pickerStyle(.inline)
-          }
+          ActionMenu(name: "Undo", key: $app.bindings.undo, other: app.bindings.hold)
+          ActionMenu(name: "Hold", key: $app.bindings.hold, other: app.bindings.undo)
           Divider()
           Button("Restore defaults") { app.bindings = Bindings() }
         }.fixedSize().disabled(!idle)
         Spacer()
-        Text(
-          app.clearBusy
-            ? "Clear shortcut busy"
-            : "Draw \(app.bindings.pen.rawValue)   Clear \(app.bindings.label)"
-        )
-        .foregroundStyle(app.clearBusy ? Color.orange : Color.secondary)
+        if !app.busyActions.isEmpty {
+          Text("Busy: " + app.busyActions).foregroundStyle(.orange)
+        } else {
+          Text(app.holding ? "Hold on • Marks stay visible" : "Release to clear")
+            .foregroundStyle(app.holding ? Color.orange : Color.secondary)
+        }
       }
       ScrollView {
         Text(app.message).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
@@ -458,7 +469,7 @@ struct Controls: View {
         Spacer()
         Button("Change…") { app.chooseFolder() }.disabled(!idle).fixedSize()
       }
-    }.padding(18).frame(width: 364, height: 540)
+    }.padding(18).frame(width: 364, height: 480)
   }
 }
 

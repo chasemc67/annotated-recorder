@@ -11,23 +11,20 @@ final class Capture: NSObject, @unchecked Sendable, SCStreamDelegate, SCStreamOu
   private var movie: Movie?
   private var timer: DispatchSourceTimer?
   private var micGain: Float = 1
-  private var gameGain: Float = 0.5
-  private var peaks: [Float] = [0, 0]
+  private var peak: Float = 0
   private var failed = false
   private var micExpected = false
-  private var systemExpected = false
   private var began = 0.0
-  var levels: (Float, Float) -> Void = { _, _ in }
+  var level: (Float) -> Void = { _ in }
   var issue: (String) -> Void = { _ in }
 
-  func gains(_ mic: Double, _ game: Double) {
+  func setGain(_ mic: Double) {
     queue.async {
       self.micGain = Float(mic)
-      self.gameGain = Float(game)
     }
   }
 
-  func start(device: AVCaptureDevice?, region: Region?, system: Bool, panel: Int, url: URL)
+  func start(device: AVCaptureDevice?, region: Region?, panel: Int, url: URL)
     async throws
   {
     if let device {
@@ -66,19 +63,14 @@ final class Capture: NSObject, @unchecked Sendable, SCStreamDelegate, SCStreamOu
       config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
       config.queueDepth = 6
       config.pixelFormat = kCVPixelFormatType_32BGRA
-      config.capturesAudio = system
-      config.excludesCurrentProcessAudio = true
-      config.sampleRate = rate
-      config.channelCount = 2
+      config.capturesAudio = false
       let stream = SCStream(filter: filter, configuration: config, delegate: self)
       try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-      if system { try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue) }
       let writer = try Movie(
-        url: url, width: config.width, height: config.height, sound: device != nil || system)
+        url: url, width: config.width, height: config.height, sound: device != nil)
       queue.sync {
         self.movie = writer
         self.micExpected = device != nil
-        self.systemExpected = system
       }
       self.stream = stream
       try await stream.startCapture()
@@ -99,9 +91,9 @@ final class Capture: NSObject, @unchecked Sendable, SCStreamDelegate, SCStreamOu
       report("No frames. Check Screen Recording access.")
     }
     do { try movie?.flush(until: now - 0.45) } catch { report(error.localizedDescription) }
-    let values = peaks
-    peaks = peaks.map { $0 * 0.65 }
-    DispatchQueue.main.async { self.levels(values[0], values[1]) }
+    let value = peak
+    peak *= 0.65
+    DispatchQueue.main.async { self.level(value) }
   }
 
   private func report(_ message: String) {
@@ -118,10 +110,6 @@ final class Capture: NSObject, @unchecked Sendable, SCStreamDelegate, SCStreamOu
     _ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType
   ) {
     guard buffer.isValid, !failed else { return }
-    if type == .audio {
-      receive(buffer, mic: false)
-      return
-    }
     guard type == .screen, let pixel = buffer.imageBuffer,
       let info = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false)
         as? [[SCStreamFrameInfo: Any]],
@@ -136,25 +124,19 @@ final class Capture: NSObject, @unchecked Sendable, SCStreamDelegate, SCStreamOu
     _ output: AVCaptureOutput, didOutput buffer: CMSampleBuffer,
     from connection: AVCaptureConnection
   ) {
-    receive(buffer, mic: true)
-  }
-
-  private func receive(_ buffer: CMSampleBuffer, mic: Bool) {
     guard buffer.numSamples > 0, !failed else { return }
     guard var data = samples(buffer) else {
       report("Unsupported audio format. Try another input.")
       return
     }
-    let gain = mic ? micGain : gameGain
-    let index = mic ? 0 : 1
     for i in data.indices {
-      data[i] *= gain
-      peaks[index] = max(peaks[index], abs(data[i]))
+      data[i] *= micGain
+      peak = max(peak, abs(data[i]))
     }
     var t = buffer.presentationTimeStamp.seconds
     let now = hostTime()
     if !t.isFinite || abs(t - now) > 2 { t = now - Double(data.count) / Double(rate) }
-    movie?.mix(data, time: t, mic: mic)
+    movie?.appendMic(data, time: t)
   }
 
   func stop(discard: Bool = false) async throws -> String {
@@ -179,10 +161,7 @@ final class Capture: NSObject, @unchecked Sendable, SCStreamDelegate, SCStreamOu
           continuation.resume(returning: "")
           return
         }
-        var missing = [String]()
-        if self.micExpected && movie.micFrames == 0 { missing.append("mic") }
-        if self.systemExpected && movie.systemFrames == 0 { missing.append("system") }
-        let warning = missing.isEmpty ? "" : "No \(missing.joined(separator:" or ")) samples."
+        let warning = self.micExpected && movie.micFrames == 0 ? "No mic samples." : ""
         movie.finish(at: end) { error in
           if let error {
             continuation.resume(throwing: error)

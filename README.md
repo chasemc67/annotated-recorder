@@ -1,10 +1,20 @@
 # Annotated Recorder
 
-Record a rectangle of gameplay, narrate it, and draw directly over the action. A floating macOS panel controls everything. The result is a local QuickTime MOV with the annotations visible in the video. The app has no upload feature or third-party dependencies.
+Record a selected area of your screen, narrate with a microphone, and draw over gameplay without leaving the game. Annotations appear in the saved MOV. Everything runs locally using native macOS frameworks.
+
+[Download 1.2 for Apple silicon](https://github.com/chasemc67/annotated-recorder/releases/download/v1.2/Annotated-Recorder-1.2-arm64.zip) · [Release notes](https://github.com/chasemc67/annotated-recorder/releases/tag/v1.2)
+
+## What's new since 1.0
+
+- Hold **Control + Shift** to draw. Release either key to clear the marks and return to gameplay. Use **Hold** to keep them visible.
+- Customize Draw, Undo, and Hold independently in **Shortcuts**.
+- Save to **Downloads** or choose a folder that the app remembers.
+- The area picker uses a new label to fix a crash during selection.
+- Audio capture is microphone-only. Version 1.2 removes the system audio mixer.
 
 ## Install
 
-The [latest release](https://github.com/chasemc67/annotated-recorder/releases/latest) targets Apple silicon and macOS 15 or newer. Unzip the archive, drag **Annotated Recorder.app** into Applications, and open it. Drag it to the Dock for quick access.
+Version 1.2 requires macOS 15 or newer. Quit any previous version, unzip the download, and drag **Annotated Recorder.app** into Applications. Replace the old copy if prompted. Open the app and drag its icon to the Dock for quick access.
 
 The release is ad-hoc signed and has no Apple notarization. macOS may block a downloaded build. You can review the source and build it locally with Apple's developer tools using the instructions below.
 
@@ -12,19 +22,23 @@ The release is ad-hoc signed and has no Apple notarization. macOS may block a do
 
 1. Put the game in a window and leave room for the panel. Click **Select area** and drag across one display. Escape or right-click cancels. The minimum is 64 × 64 points.
 2. Choose **System default** or a named audio input. For a webcam, choose its microphone or USB audio entry. Click refresh after connecting it. Click **Check mic**, speak and watch the meter, then click **End check**. This check saves nothing.
-3. Enable **System audio** for game sound. It can include other apps and notifications. Headphones help prevent echo. Use the sliders to adjust the recorded mix between 0% and 200% without changing device volume. Leave headroom for both sources together. Red indicates clipping risk. The system meter runs during recording.
+3. Adjust the microphone slider between 0% and 200%. Red indicates clipping risk. System audio is disabled. Turn off **Microphone** for silent video.
 4. Click **Start recording**. Wait for the timer before narrating. The capture starts in **Game** mode, so mouse input reaches the game.
-5. Hold **Control + Shift** and drag to mark up the game. Release either key to play with the marks still visible. Choose a color and stroke width in the panel. Undo and Clear affect future frames only.
+5. Hold **Control + Shift** and drag to mark up the game. Release either key to clear the marks and play. To keep the marks, tap **C** before releasing the two keys. **Hold** stays on across drawing sessions until you toggle it off or stop recording. Tap **X** with both modifiers down to undo one stroke. Erasing marks leaves earlier video frames intact.
 6. Stop and wait for **Saved**. Clips go directly into **Downloads** by default. Click **Change…** next to **Save to** while idle to pick a different folder. The app remembers it across launches. Click the folder name to open it in Finder. Changing folders leaves previous recordings in place. Review the clip before sharing it.
 
-| Global shortcut | Action |
+## Default shortcuts
+
+| Shortcut | Action |
 | --- | --- |
 | Control + Option + R | Start or stop, or select an area if none is set |
-| Hold Control + Shift | Draw while held, release to play |
-| Control + Option + Z | Undo the last stroke |
-| Control + Shift + X | Clear the drawing |
+| Hold Control + Shift | Draw while held, release to play and clear unless Hold is on |
+| Control + Shift + X | Undo the last stroke |
+| Control + Shift + C | Toggle Hold |
 
-Open **Shortcuts** while idle to select the two modifiers for drawing, the two modifiers for Clear, and the Clear letter (US keyboard positions). Changes persist between launches. **Restore defaults** resets both. Record and Undo keep their fixed shortcuts. Clear is registered only during recording.
+Hold starts off for each recording. Turning Hold off while drawing clears the marks on release. Turning it off from the panel during gameplay clears them immediately.
+
+Open **Shortcuts** while idle to configure the two drawing modifiers and the modifier pairs and letters for Undo and Hold (US keyboard positions). Changes persist across launches. **Restore defaults** resets all three. Record has a fixed shortcut. Undo and Hold are registered only during recording.
 
 The game can still receive the modifier keys themselves. Pick another pair if the game uses them for actions like sprint or shift lock. Use the panel if another app occupies a shortcut. Minimize the panel if it covers the game.
 
@@ -35,8 +49,8 @@ Allow folder access if macOS asks when saving a recording. Grant **Screen & Syst
 ## What gets saved
 
 - ScreenCaptureKit captures a fixed display rectangle with the cursor and the transparent AppKit pen window. The recorder requests exclusion of its control panel. Other windows that cover the region can appear in the recording. Keep the panel outside the region when possible.
-- AVFoundation writes H.264 at up to 30 fps, scaled to fit 3840 × 2160 or the portrait equivalent. The optional sound track is a single 48 kHz mono AAC mix. Audio sources and pen marks cannot be edited separately afterward.
-- Choose devices and enable sources before starting. Gains can change live. Use windowed mode and release mouse lock before drawing if the game captures the pointer. Avoid changing displays or Spaces mid-recording. Protected content can appear blank.
+- AVFoundation writes H.264 at up to 30 fps, scaled to fit 3840 × 2160 or the portrait equivalent. The optional sound track is a 48 kHz mono AAC microphone recording. Pen marks are part of the video.
+- Choose the microphone before starting. Its gain can change live. Use windowed mode and release mouse lock before drawing if the game captures the pointer. Avoid changing displays or Spaces mid-recording. Protected content can appear blank.
 - Stop normally to finalize the MOV. Force quitting or running out of space can leave an unusable file.
 
 ## Build and test
@@ -48,6 +62,6 @@ From a checkout on macOS with a macOS 15+ SDK, Swift compiler, and Apple's iconu
 open "Annotated Recorder.app"
 ```
 
-The build targets the Mac's current architecture. Run `./build.sh test` to rebuild and run synthetic checks. They verify crop coordinates, freehand drawing and undo, PCM alignment and mixing, MOV finalization, static-frame duration, and decoded video pixels and audio. They require access to native codecs and do not record the screen or microphone.
+The build targets the Mac's current architecture. Run `./build.sh test` to rebuild and run synthetic checks. They verify saved preferences, crop coordinates, freehand drawing, auto-clear, Hold, Undo, microphone timing, silent video, MOV finalization, static-frame duration, and decoded video pixels and audio. They require access to native codecs and do not record the screen or microphone.
 
-For a live smoke test, make a short clip with game sound, speak, draw a line, switch to Game, click in the game, clear the line and stop. Play it in QuickTime Player and check the crop, the line appearing and disappearing, and both audio sources. This checks the live capture path that the synthetic tests cannot exercise.
+For a live smoke test, make a short clip with the microphone enabled, speak, draw a line, toggle Hold on, release the modifiers, click in the game, toggle Hold off, release again and stop. Play it in QuickTime Player and check the crop, the line appearing and disappearing, and the narration. This checks the live capture path that the synthetic tests cannot exercise.

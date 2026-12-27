@@ -13,7 +13,8 @@ check(
   defaults.pen.held([.shift, .control]) && defaults.pen.held([.shift, .control, .capsLock])
     && !defaults.pen.held([.control]) && !defaults.pen.held([.shift]) && !defaults.pen.held([]),
   "hold both modifiers and release either to play")
-check(defaults.label == "⌃⇧X", "clear default")
+check(defaults.undo.label == "⌃⇧X" && defaults.hold.label == "⌃⇧C", "Undo and Hold defaults")
+check(!PenShortcut(modifiers: .controlOption, letter: "R").valid, "record shortcut reserved")
 let prefs = UserDefaults(suiteName: "local.recorder.test." + UUID().uuidString)!
 check(
   SaveLocation.read(prefs)
@@ -25,15 +26,15 @@ check(SaveLocation.read(prefs).path == picked.path, "remember chosen folder")
 prefs.removeObject(forKey: "recordingFolder")
 var custom = Bindings()
 custom.pen = .optionShift
-custom.clear = .controlOption
-custom.letter = "B"
+custom.undo = PenShortcut(modifiers: .controlOption, letter: "B")
+custom.hold = PenShortcut(modifiers: .commandShift, letter: "H")
 custom.save(prefs)
 let restored = Bindings(prefs)
 check(
   restored.pen.held([.shift, .option]) && !restored.pen.held([.shift, .control])
-    && restored.label == "⌃⌥B" && restored.reserved("R") && restored.reserved("Z"),
+    && restored.undo.label == "⌃⌥B" && restored.hold.label == "⇧⌘H",
   "independent shortcut preferences")
-for key in ["penHold", "clearHold", "clearKey"] { prefs.removeObject(forKey: key) }
+for key in ["penHold", "penActions"] { prefs.removeObject(forKey: key) }
 let r = Region(
   display: 1, rect: CGRect(x: -900, y: 200, width: 501, height: 301),
   screen: CGRect(x: -1000, y: 100, width: 1000, height: 600), scale: 2)
@@ -66,8 +67,24 @@ func renderInk() -> UInt8 {
   return bytes.load(fromByteOffset: row * 90 + 4 * 160, as: UInt8.self)
 }
 check(renderInk() > 200, "freehand stroke")
-ink.clear()
-check(renderInk() < 10, "clear pen")
+ink.releasePen(holding: false)
+check(renderInk() < 10, "release clears unheld marks")
+ink.begin(CGPoint(x: 35, y: 90))
+ink.extend(CGPoint(x: 285, y: 90))
+ink.releasePen(holding: true)
+check(renderInk() > 200, "Hold preserves ink on release")
+ink.begin(CGPoint(x: 20, y: 10))
+ink.extend(CGPoint(x: 100, y: 10))
+ink.releasePen(holding: true)
+ink.undo()
+check(renderInk() > 200, "undo preserves earlier held stroke")
+ink.undo()
+check(renderInk() < 10, "undo removes last held stroke")
+ink.begin(CGPoint(x: 35, y: 90))
+ink.extend(CGPoint(x: 285, y: 90))
+ink.releasePen(holding: true)
+ink.releasePen(holding: false)
+check(renderInk() < 10, "turning Hold off restores auto-clear")
 ink.begin(CGPoint(x: 35, y: 90))
 ink.endStroke()
 ink.extend(CGPoint(x: 285, y: 90))
@@ -81,10 +98,8 @@ try m.picture(px!, time: 50)
 let wave = (0..<rate).map { Float(sin(Double($0) * 0.05)) * 0.15 }
 let decoded = samples(try packet(wave, at: 0))
 check(decoded == wave, "PCM conversion")
-m.mix(wave, time: 50, mic: true)
-m.mix(wave, time: 50.25, mic: false)
-check(
-  m.ring[40] == wave[40] && m.ring[12040] == wave[12040] + wave[40], "timestamp alignment and sum")
+m.appendMic(wave, time: 50.25)
+check(m.ring[40] == 0 && m.ring[12040] == wave[40], "microphone timestamp alignment")
 try m.flush(until: 50.5)
 try m.picture(px!, time: 50.5)
 let failure: Error? = await withCheckedContinuation { continuation in
@@ -124,6 +139,17 @@ for kind in [AVMediaType.video, .audio] {
   print(kind, count, duration, peak)
   check(
     reader.status == .completed && duration > 1.45
-      && (kind == .video ? count >= 2 : count >= rate && peak > 0.15), "decoded media")
+      && (kind == .video ? count >= 2 : count >= rate && peak > 0.10), "decoded media")
 }
 try FileManager.default.removeItem(at: path)
+
+let silentPath = URL(fileURLWithPath: ".build/silent-\(UUID().uuidString).mov")
+let silent = try Movie(url: silentPath, width: 320, height: 180, sound: false)
+try silent.picture(px!, time: 0)
+let silentError: Error? = await withCheckedContinuation { continuation in
+  silent.finish(at: 1) { continuation.resume(returning: $0) }
+}
+check(silentError == nil, "video-only finalization")
+let tracks = try await AVURLAsset(url: silentPath).load(.tracks)
+check(tracks.count == 1 && tracks[0].mediaType == .video, "no audio track with microphone off")
+try FileManager.default.removeItem(at: silentPath)
